@@ -58,17 +58,12 @@ func (r *Email) Send() error {
 	enableEmail := cfgs.GetF("ENABLE_EMAIL_DELIVERY", "")
 
 	if userName == "" || password == "" || from == "" || host == "" || port == 0 {
-		log.Println("Email.Send Email delivery configuration not found", r.To, r.Subject)
+		log.Println("Email.Send Email delivery configuration not found")
 		return nil
 	}
 
 	if enableEmail == "" {
-		logrus.WithFields(logrus.Fields{
-			"template": r.Template,
-			"to":       r.To,
-			"subject":  r.Subject,
-			"text":     r.Text,
-		}).Warn("Email.Send Email delivery disabled, skiping")
+		logrus.Warn("Email.Send Email delivery disabled, skiping")
 		return nil
 	}
 
@@ -102,7 +97,7 @@ func (r *Email) Send() error {
 
 	// TODO! add support to only log with a configuration
 	if err := d.DialAndSend(m); err != nil {
-		log.Println("Email.Send Error on send email", err)
+		log.Println("Email.Send Error on send email")
 		return err
 	}
 	return nil
@@ -115,21 +110,11 @@ func (r *Email) QueueToSend() error {
 	enableEmail := cfgs.GetF("ENABLE_EMAIL_DELIVERY", "")
 
 	if enableEmail == "" {
-		logrus.WithFields(logrus.Fields{
-			"template": r.Template,
-			"to":       r.To,
-			"subject":  r.Subject,
-			"text":     r.Text,
-			"html":     r.HTML,
-		}).Info("QueueToSend: Skipping email delivery")
+		logrus.Info("QueueToSend: Skipping email delivery")
 
 		return nil
 	} else {
-		logrus.WithFields(logrus.Fields{
-			"template": r.Template,
-			"to":       r.To,
-			"subject":  r.Subject,
-		}).Debug("QueueToSend: Will send email to")
+		logrus.Debug("QueueToSend: Will send email")
 	}
 
 	msgBI := app.GetPlugin("msg-broker")
@@ -152,10 +137,10 @@ func (r *Email) Requeue() error {
 	r.DeliveryAttempts++
 
 	if r.DeliveryAttempts < 3 {
-		log.Println("notification.Email requeuing email", r.To, r.DeliveryAttempts, r.Subject)
+		log.Println("notification.Email requeuing email", r.DeliveryAttempts)
 		return r.QueueToSend()
 	} else {
-		log.Println("notification.Email max requeue limit, skiping requeue", r.To, r.DeliveryAttempts, r.Subject)
+		log.Println("notification.Email max requeue limit, skiping requeue", r.DeliveryAttempts)
 	}
 
 	return nil
@@ -195,11 +180,7 @@ func NewEmailWithTemplate(opts *EmailOpts) (*Email, error) {
 		return &e, nil
 	}
 
-	logrus.WithFields(logrus.Fields{
-		"type": template.Type,
-		"text": template.Text,
-		"html": template.Html,
-	}).Debug("NewEmailWithTemplate tempplate found")
+	logrus.Debug("NewEmailWithTemplate template found")
 
 	err = template.Render(opts.Variables, &e)
 	if err != nil {

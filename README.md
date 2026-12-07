@@ -49,6 +49,10 @@ GO_ENV=production
 
 SMTP connections verify the server certificate chain and require the certificate hostname to match `SMTP_HOST` in every environment, including development. The SMTP server must present a certificate issued by a CA trusted by the host's system trust store (including any required intermediate certificates) and valid for the configured hostname. If a private CA is used, install it in the host's system trust store; do not disable certificate or hostname verification.
 
+## Logging and privacy
+
+Email delivery logs report operational events such as missing configuration, disabled delivery, retry attempts, retry exhaustion, and send failures. They do not include recipients, subjects, message text or HTML, template identifiers or content, or SMTP error details. Send errors are still returned to callers. The queued message payload and delivery behavior are unchanged. This applies to logs emitted by this module; historical logs and logs produced by the host, broker, workers, SMTP infrastructure, or external collectors are outside this guarantee and should be reviewed under the host's retention and access policies.
+
 ## Usage
 
 ### Initialize the Plugin

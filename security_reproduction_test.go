@@ -137,8 +137,6 @@ func TestSecurityReproduction_MissingRecordPanics(t *testing.T) {
 }
 
 func TestSecurityReproduction_SensitiveLogFields(t *testing.T) {
-	t.Setenv("ENABLE_EMAIL_DELIVERY", "")
-	t.Setenv("SMTP_USER", "")
 	var output bytes.Buffer
 	logger := logrus.StandardLogger()
 	previousOutput, previousLevel := logger.Out, logger.GetLevel()
@@ -148,23 +146,100 @@ func TestSecurityReproduction_SensitiveLogFields(t *testing.T) {
 	previousStdOutput := log.Writer()
 	log.SetOutput(&output)
 	t.Cleanup(func() { log.SetOutput(previousStdOutput) })
-	message := &Email{To: "synthetic@example.invalid", Subject: "synthetic-subject", Text: "synthetic-text-marker", HTML: "synthetic-html-marker"}
-	_ = message.Send()
-	_ = message.QueueToSend()
-	_ = message.Requeue()
-	if !strings.Contains(output.String(), "synthetic-text-marker") || !strings.Contains(output.String(), "synthetic-html-marker") || !strings.Contains(output.String(), "synthetic-subject") {
-		t.Fatal("disabled-delivery log did not contain synthetic message contents")
+	markers := []string{"synthetic-recipient-marker", "synthetic-subject-marker", "synthetic-text-marker", "synthetic-html-marker", "synthetic-template-type-marker", "synthetic-template-content-marker"}
+	message := &Email{To: "synthetic-recipient-marker@example.invalid", Subject: "synthetic-subject-marker", Text: "synthetic-text-marker", HTML: "synthetic-html-marker"}
+	assertSafeLogs := func(events ...string) {
+		t.Helper()
+		captured := output.String()
+		for _, marker := range markers {
+			if strings.Contains(captured, marker) {
+				t.Fatalf("captured logs contain a synthetic sensitive marker (%d bytes)", len(captured))
+			}
+		}
+		for _, event := range events {
+			if !strings.Contains(captured, event) {
+				t.Fatalf("captured logs are missing operational event %q", event)
+			}
+		}
+		output.Reset()
 	}
-	output.Reset()
-	template := &EmailTemplateModel{Type: "security-repro-log", Text: "synthetic-template-marker"}
+
+	t.Setenv("ENABLE_EMAIL_DELIVERY", "true")
+	t.Setenv("SMTP_USER", "")
+	t.Setenv("SMTP_PASSWORD", "")
+	t.Setenv("SMTP_FROM", "")
+	t.Setenv("SMTP_HOST", "")
+	if err := message.Send(); err != nil {
+		t.Fatal("send with missing configuration returned an error")
+	}
+	assertSafeLogs("Email.Send Email delivery configuration not found")
+
+	t.Setenv("ENABLE_EMAIL_DELIVERY", "")
+	t.Setenv("SMTP_USER", "synthetic-user")
+	t.Setenv("SMTP_PASSWORD", "synthetic-password")
+	t.Setenv("SMTP_FROM", "synthetic@example.invalid")
+	t.Setenv("SMTP_HOST", "localhost")
+	t.Setenv("SMTP_PORT", "587")
+	if err := message.Send(); err != nil {
+		t.Fatal("disabled send returned an error")
+	}
+	if err := message.QueueToSend(); err != nil {
+		t.Fatal("disabled queue returned an error")
+	}
+	for message.DeliveryAttempts < 3 {
+		if err := message.Requeue(); err != nil {
+			t.Fatal("disabled requeue returned an error")
+		}
+	}
+	assertSafeLogs("Email.Send Email delivery disabled", "QueueToSend: Skipping email delivery", "requeuing email", "max requeue limit")
+
+	t.Setenv("ENABLE_EMAIL_DELIVERY", "true")
+	listener, serverDone := startSecuritySMTPServer(t, true, "localhost")
+	defer listener.Close()
+	configureSecuritySMTP(t, listener, "development")
+	t.Setenv("SMTP_HOST", "localhost")
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(serverDone.certPEM) {
+		t.Fatal("could not trust synthetic SMTP test certificate")
+	}
+	previousTLSConfig := smtpTLSConfig
+	smtpTLSConfig = func(host string) *tls.Config { return &tls.Config{ServerName: host, RootCAs: roots} }
+	t.Cleanup(func() { smtpTLSConfig = previousTLSConfig })
+	if err := message.QueueToSend(); err != nil {
+		t.Fatalf("enabled queue fallback send failed (%T)", err)
+	}
+	if !<-serverDone.done {
+		t.Fatal("enabled queue fallback did not deliver to local SMTP server")
+	}
+	assertSafeLogs("QueueToSend: Will send email")
+
+	closedListener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal("could not allocate local SMTP failure port")
+	}
+	_, failurePort, err := net.SplitHostPort(closedListener.Addr().String())
+	if err != nil {
+		t.Fatal("could not read local SMTP failure port")
+	}
+	if err := closedListener.Close(); err != nil {
+		t.Fatal("could not close local SMTP failure port")
+	}
+	t.Setenv("SMTP_PORT", failurePort)
+	if err := message.Send(); err == nil {
+		t.Fatal("SMTP send failure was not returned to caller")
+	}
+	assertSafeLogs("Email.Send Error on send email")
+
+	template := &EmailTemplateModel{Type: "synthetic-template-type-marker", Subject: "synthetic-subject-marker", Text: "synthetic-template-content-marker", Html: "synthetic-html-marker"}
 	if err := bolo.GetApp().GetDB().Create(template).Error; err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { bolo.GetApp().GetDB().Delete(template) })
-	_, err := NewEmailWithTemplate(&EmailOpts{TemplateName: template.Type})
-	if err != nil || !strings.Contains(output.String(), "synthetic-template-marker") {
-		t.Fatal("template debug log did not contain synthetic template content")
+	_, err = NewEmailWithTemplate(&EmailOpts{TemplateName: template.Type})
+	if err != nil {
+		t.Fatal("template render failed")
 	}
+	assertSafeLogs("NewEmailWithTemplate template found")
 }
 
 func TestSecurityReproduction_UntrustedSMTPAccepted(t *testing.T) {
