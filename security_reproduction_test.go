@@ -113,27 +113,122 @@ func TestSecurityReproduction_UnauthorizedReads(t *testing.T) {
 
 func TestSecurityReproduction_MissingRecordPanics(t *testing.T) {
 	app := bolo.GetApp()
-	for _, tt := range []struct {
-		name, body string
-		run        func(echo.Context) error
+	missingBodies := []struct{ name, body string }{
+		{"null field", `{"%s":null}`},
+		{"omitted field", `{}`},
+		{"null body", `null`},
+	}
+	resources := []struct {
+		name, key string
+		create    func(echo.Context) error
+		update    func(echo.Context) error
+		newRecord func() interface{}
+		find      func(string, interface{}) error
 	}{
-		{"email", `{"email":null}`, NewEmailController(app).Create},
-		{"template", `{"email-template":null}`, NewEmailTemplateController(app).Create},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			ctx := securityContext(http.MethodPost, "/api/"+tt.name, tt.body)
-			ctx.IsAuthenticated = true
-			ctx.Roles = []string{"administrator"}
-			panicked := false
-			func() {
-				defer func() { panicked = recover() != nil }()
-				_ = tt.run(ctx)
-			}()
-			if !panicked {
-				t.Fatal("missing record did not trigger panic")
+		{"email", "email", NewEmailController(app).Create, NewEmailController(app).Update,
+			func() interface{} { return &EmailModel{Subject: "security-update-email"} },
+			func(id string, out interface{}) error { return EmailFindOne(id, out.(*EmailModel)) }},
+		{"email-template", "email-template", NewEmailTemplateController(app).Create, NewEmailTemplateController(app).Update,
+			func() interface{} { return &EmailTemplateModel{Type: "security-update-template"} },
+			func(id string, out interface{}) error { return EmailTemplateFindOne(id, out.(*EmailTemplateModel)) }},
+	}
+	for _, resource := range resources {
+		t.Run(resource.name, func(t *testing.T) {
+			for _, missing := range missingBodies {
+				t.Run(missing.name, func(t *testing.T) {
+					body := strings.ReplaceAll(missing.body, "%s", resource.key)
+					ctx := securityContext(http.MethodPost, "/api/"+resource.name, body)
+					ctx.IsAuthenticated = true
+					ctx.Roles = []string{"administrator"}
+					err := resource.create(ctx)
+					if httpStatus(err) != http.StatusBadRequest {
+						t.Fatalf("create missing record status: got %v, want HTTP 400", err)
+					}
+				})
+			}
+
+			unauthorized := securityContext(http.MethodPost, "/api/"+resource.name, "null")
+			if err := resource.create(unauthorized); httpStatus(err) != http.StatusForbidden {
+				t.Fatalf("unauthorized create status: got %v, want HTTP 403 before body validation", err)
+			}
+
+			validBody := `{"` + resource.key + `":{}}`
+			valid := securityContext(http.MethodPost, "/api/"+resource.name, validBody)
+			valid.IsAuthenticated = true
+			valid.Roles = []string{"administrator"}
+			if err := resource.create(valid); err != nil || valid.Response().Status != http.StatusCreated {
+				t.Fatalf("valid create status: got %d, error=%v; want HTTP 201", valid.Response().Status, err)
+			}
+			var id uint64
+			switch record := valid.Response().Writer.(*httptest.ResponseRecorder).Body; resource.name {
+			case "email":
+				var response EmailFindOneJSONResponse
+				if err := json.Unmarshal(record.Bytes(), &response); err != nil {
+					t.Fatal(err)
+				}
+				id = response.Record.ID
+			case "email-template":
+				var response EmailTemplateFindOneJSONResponse
+				if err := json.Unmarshal(record.Bytes(), &response); err != nil {
+					t.Fatal(err)
+				}
+				id = response.Record.ID
+			}
+			if id == 0 {
+				t.Fatal("valid create response did not contain a persisted ID")
+			}
+			persisted := resource.newRecord()
+			if err := resource.find(strconv.FormatUint(id, 10), persisted); err != nil {
+				t.Fatalf("created record was not persisted: %v", err)
+			}
+			t.Cleanup(func() {
+				if resource.name == "email" {
+					app.GetDB().Unscoped().Delete(&EmailModel{}, id)
+				} else {
+					app.GetDB().Unscoped().Delete(&EmailTemplateModel{}, id)
+				}
+			})
+
+			// Update binds into an already populated record; a null body is not the Create panic.
+			for _, method := range []string{http.MethodPost, http.MethodPatch, http.MethodPut} {
+				t.Run("update "+method+" null body", func(t *testing.T) {
+					ctx := securityContext(method, "/api/"+resource.name+"/"+strconv.FormatUint(id, 10), "null")
+					ctx.IsAuthenticated = true
+					ctx.Roles = []string{"administrator"}
+					ctx.SetParamNames("id")
+					ctx.SetParamValues(strconv.FormatUint(id, 10))
+					if err := resource.update(ctx); err != nil || ctx.Response().Status != http.StatusOK {
+						t.Fatalf("update null body: status=%d error=%v; want HTTP 200", ctx.Response().Status, err)
+					}
+					persisted := resource.newRecord()
+					if err := resource.find(strconv.FormatUint(id, 10), persisted); err != nil {
+						t.Fatal(err)
+					}
+					if resource.name == "email" && persisted.(*EmailModel).ID != id || resource.name == "email-template" && persisted.(*EmailTemplateModel).ID != id {
+						t.Fatal("update with null body did not preserve the existing record")
+					}
+				})
 			}
 		})
 	}
+
+	// Exercise the plugin's actual POST routes; the local router context has no ACL role.
+	for _, path := range []string{"/api/email", "/api/email-template"} {
+		recorder := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader("null"))
+		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		app.GetRouter().ServeHTTP(recorder, req)
+		if recorder.Code != http.StatusForbidden {
+			t.Errorf("local route %s returned %d, want HTTP 403 before body validation", path, recorder.Code)
+		}
+	}
+}
+
+func httpStatus(err error) int {
+	if httpErr, ok := err.(*echo.HTTPError); ok {
+		return httpErr.Code
+	}
+	return 0
 }
 
 func TestSecurityReproduction_SensitiveLogFields(t *testing.T) {

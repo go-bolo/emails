@@ -118,6 +118,9 @@ func (ctl *EmailController) Create(c echo.Context) error {
 	}
 
 	record := body.Record
+	if record == nil {
+		return echo.NewHTTPError(http.StatusBadRequest, "email is required")
+	}
 	record.ID = 0
 
 	if err := c.Validate(record); err != nil {

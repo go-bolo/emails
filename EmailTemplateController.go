@@ -100,6 +100,9 @@ func (ctl *EmailTemplateController) Create(c echo.Context) error {
 	}
 
 	record := body.Record
+	if record == nil {
+		return echo.NewHTTPError(http.StatusBadRequest, "email-template is required")
+	}
 	record.ID = 0
 
 	if err := c.Validate(record); err != nil {

@@ -163,7 +163,7 @@ The plugin automatically registers the following REST API endpoints:
 - `GET /api/email` - List all emails (with pagination and search)
 - `GET /api/email/:id` - Get a specific email
 - `GET /api/email/count` - Count emails
-- `POST /api/email` - Create a new email record
+- `POST /api/email` - Create a new email record; JSON must include a non-null `email` object (HTTP 400 otherwise)
 - `PUT /api/email/:id` - Update an email
 - `PATCH /api/email/:id` and `POST /api/email/:id` - Alternative update methods registered by Go Bolo
 - `DELETE /api/email/:id` - Delete an email
@@ -173,7 +173,7 @@ The plugin automatically registers the following REST API endpoints:
 - `GET /api/email-template` - List all email templates
 - `GET /api/email-template/count` - Count email templates
 - `GET /api/email-template/:id` - Get a specific template
-- `POST /api/email-template` - Create a new template
+- `POST /api/email-template` - Create a new template; JSON must include a non-null `email-template` object (HTTP 400 otherwise)
 - `PUT /api/email-template/:id` - Update a template
 - `PATCH /api/email-template/:id` and `POST /api/email-template/:id` - Alternative update methods registered by Go Bolo
 - `DELETE /api/email-template/:id` - Delete a template
