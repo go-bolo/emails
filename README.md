@@ -47,6 +47,8 @@ ENABLE_EMAIL_DELIVERY=true
 GO_ENV=production
 ```
 
+SMTP connections verify the server certificate chain and require the certificate hostname to match `SMTP_HOST` in every environment, including development. The SMTP server must present a certificate issued by a CA trusted by the host's system trust store (including any required intermediate certificates) and valid for the configured hostname. If a private CA is used, install it in the host's system trust store; do not disable certificate or hostname verification.
+
 ## Usage
 
 ### Initialize the Plugin

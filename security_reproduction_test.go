@@ -10,6 +10,8 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
+	"errors"
 	"log"
 	"math/big"
 	"net"
@@ -166,21 +168,91 @@ func TestSecurityReproduction_SensitiveLogFields(t *testing.T) {
 }
 
 func TestSecurityReproduction_UntrustedSMTPAccepted(t *testing.T) {
+	for _, env := range []string{"production", "development"} {
+		t.Run(env, func(t *testing.T) {
+			listener, serverDone := startSecuritySMTPServer(t, false, "localhost")
+			defer listener.Close()
+			configureSecuritySMTP(t, listener, env)
+			t.Setenv("SMTP_HOST", "localhost")
+			err := (&Email{To: "synthetic@example.invalid", Subject: "synthetic-subject", Text: "synthetic-body"}).Send()
+			var unknownAuthority x509.UnknownAuthorityError
+			if !errors.As(err, &unknownAuthority) {
+				t.Fatal("send was not rejected because of an untrusted SMTP certificate")
+			}
+			if <-serverDone.done {
+				t.Fatal("SMTP server completed TLS handshake with an untrusted certificate")
+			}
+		})
+	}
+}
+
+func TestSecurityTrustedSMTP(t *testing.T) {
+	listener, serverDone := startSecuritySMTPServer(t, true, "localhost")
+	defer listener.Close()
+	configureSecuritySMTP(t, listener, "development")
+	t.Setenv("SMTP_HOST", "localhost")
+	// Trust only the synthetic local test certificate for this test process.
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(serverDone.certPEM) {
+		t.Fatal("could not trust synthetic SMTP test certificate")
+	}
+	previousTLSConfig := smtpTLSConfig
+	smtpTLSConfig = func(host string) *tls.Config { return &tls.Config{ServerName: host, RootCAs: roots} }
+	t.Cleanup(func() { smtpTLSConfig = previousTLSConfig })
+	_, port, err := net.SplitHostPort(listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SMTP_PORT", port)
+	if err := (&Email{To: "synthetic@example.invalid", Subject: "synthetic-subject", Text: "synthetic-body"}).Send(); err != nil {
+		t.Fatalf("send failed with trusted matching SMTP certificate: %v", err)
+	}
+	if !<-serverDone.done {
+		t.Fatal("SMTP server did not complete trusted TLS handshake and receive the message")
+	}
+}
+
+func TestSecurityTrustedSMTPRejectsHostnameMismatch(t *testing.T) {
+	listener, serverDone := startSecuritySMTPServer(t, false, "different.invalid")
+	defer listener.Close()
+	configureSecuritySMTP(t, listener, "production")
+	t.Setenv("SMTP_HOST", "localhost")
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(serverDone.certPEM) {
+		t.Fatal("could not trust synthetic SMTP test certificate")
+	}
+	previousTLSConfig := smtpTLSConfig
+	smtpTLSConfig = func(host string) *tls.Config { return &tls.Config{ServerName: host, RootCAs: roots} }
+	t.Cleanup(func() { smtpTLSConfig = previousTLSConfig })
+	err := (&Email{To: "synthetic@example.invalid", Subject: "synthetic-subject", Text: "synthetic-body"}).Send()
+	var hostnameError x509.HostnameError
+	if !errors.As(err, &hostnameError) {
+		t.Fatal("send was not rejected because of a wrong SMTP hostname")
+	}
+	if <-serverDone.done {
+		t.Fatal("SMTP server completed TLS handshake with a hostname mismatch")
+	}
+}
+
+type securitySMTPResult struct {
+	done    chan bool
+	certPEM []byte
+}
+
+func startSecuritySMTPServer(t *testing.T, trusted bool, certificateHost string) (net.Listener, *securitySMTPResult) {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	certDER, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
+	certTemplate := &x509.Certificate{
 		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "localhost"},
 		NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour),
-		IPAddresses: []net.IP{net.ParseIP("127.0.0.1")},
-		KeyUsage:    x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-	}, &x509.Certificate{
-		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "localhost"},
-		NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour),
-		IPAddresses: []net.IP{net.ParseIP("127.0.0.1")},
-		KeyUsage:    x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-	}, &key.PublicKey, key)
+		DNSNames: []string{certificateHost}, IsCA: true, BasicConstraintsValid: true,
+		KeyUsage:    x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	certDER, err := x509.CreateCertificate(rand.Reader, certTemplate, certTemplate, &key.PublicKey, key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,12 +260,11 @@ func TestSecurityReproduction_UntrustedSMTPAccepted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer listener.Close()
-	accepted := make(chan bool, 1)
+	result := &securitySMTPResult{done: make(chan bool, 1), certPEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certDER})}
 	go func() {
 		conn, err := listener.Accept()
 		if err != nil {
-			accepted <- false
+			result.done <- false
 			return
 		}
 		defer conn.Close()
@@ -201,28 +272,65 @@ func TestSecurityReproduction_UntrustedSMTPAccepted(t *testing.T) {
 		conn.Write([]byte("220 local ESMTP\r\n"))
 		reader := bufio.NewReader(conn)
 		if line, err := reader.ReadString('\n'); err != nil || !strings.HasPrefix(line, "EHLO ") {
-			accepted <- false
+			result.done <- false
 			return
 		}
 		conn.Write([]byte("250-local\r\n250 STARTTLS\r\n"))
 		if line, err := reader.ReadString('\n'); err != nil || line != "STARTTLS\r\n" {
-			accepted <- false
+			result.done <- false
 			return
 		}
 		conn.Write([]byte("220 Ready\r\n"))
 		server := tls.Server(conn, &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{certDER}, PrivateKey: key}}})
-		accepted <- server.Handshake() == nil
+		if err := server.Handshake(); err != nil {
+			result.done <- false
+			return
+		}
+		if !trusted {
+			result.done <- true
+			return
+		}
+		serverConn := bufio.NewReader(server)
+		if !smtpCommand(serverConn, server, "EHLO", "250-local\r\n250 AUTH PLAIN\r\n") || !smtpCommand(serverConn, server, "AUTH PLAIN", "235 authenticated\r\n") || !smtpCommand(serverConn, server, "MAIL FROM:", "250 sender\r\n") || !smtpCommand(serverConn, server, "RCPT TO:", "250 recipient\r\n") || !smtpCommand(serverConn, server, "DATA", "354 continue\r\n") {
+			result.done <- false
+			return
+		}
+		for {
+			line, err := serverConn.ReadString('\n')
+			if err != nil {
+				result.done <- false
+				return
+			}
+			if line == ".\r\n" {
+				break
+			}
+		}
+		_, _ = server.Write([]byte("250 queued\r\n"))
+		result.done <- true
 	}()
-	_, port, _ := net.SplitHostPort(listener.Addr().String())
+	return listener, result
+}
+
+func smtpCommand(reader *bufio.Reader, conn net.Conn, prefix, response string) bool {
+	line, err := reader.ReadString('\n')
+	if err != nil || !strings.HasPrefix(line, prefix) {
+		return false
+	}
+	_, err = conn.Write([]byte(response))
+	return err == nil
+}
+
+func configureSecuritySMTP(t *testing.T, listener net.Listener, env string) {
+	t.Helper()
+	_, port, err := net.SplitHostPort(listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("SMTP_HOST", "127.0.0.1")
 	t.Setenv("SMTP_PORT", port)
 	t.Setenv("SMTP_USER", "synthetic-user")
 	t.Setenv("SMTP_PASSWORD", "synthetic-password")
 	t.Setenv("SMTP_FROM", "synthetic@example.invalid")
 	t.Setenv("ENABLE_EMAIL_DELIVERY", "true")
-	t.Setenv("GO_ENV", "production")
-	_ = (&Email{To: "synthetic@example.invalid", Subject: "synthetic-subject", Text: "synthetic-body"}).Send()
-	if !<-accepted {
-		t.Fatal("SMTP did not complete TLS handshake with untrusted local certificate")
-	}
+	t.Setenv("GO_ENV", env)
 }

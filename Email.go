@@ -15,6 +15,10 @@ import (
 	gomail "gopkg.in/mail.v2"
 )
 
+var smtpTLSConfig = func(host string) *tls.Config {
+	return &tls.Config{ServerName: host}
+}
+
 type Email struct {
 	Identifier string `json:"identifier"`
 
@@ -94,11 +98,7 @@ func (r *Email) Send() error {
 	}
 
 	d := gomail.NewDialer(host, port, userName, password)
-
-	env := app.GetConfiguration().GetF("GO_ENV", "development")
-	d.TLSConfig = &tls.Config{InsecureSkipVerify: env != "production"}
-
-	d.TLSConfig = &tls.Config{InsecureSkipVerify: true}
+	d.TLSConfig = smtpTLSConfig(host)
 
 	// TODO! add support to only log with a configuration
 	if err := d.DialAndSend(m); err != nil {

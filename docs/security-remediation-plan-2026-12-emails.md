@@ -35,8 +35,8 @@ Executar as etapas na ordem abaixo, uma por vez. Cada etapa deve inverter a repr
 
 | Achado | Status | Testes/commit | Limites e risco residual |
 | --- | --- | --- | --- |
-| EM-01 | Corrigido no modulo | `go test ./... -run 'TestSecurityReproduction_UnauthorizedReads|TestSecurityAuthorizedReads' -count=1` e `go test ./... -count=1`: passaram; hash registrado no encerramento. | Handlers diretos cobertos; middleware, roteamento e papeis reais do host nao verificados. |
-| EM-02 | Confirmado, pendente | Reproducao verde; commit pendente | CA/hostname SMTP e worker externos nao verificados. |
+| EM-01 | Corrigido no modulo | `go test ./... -run 'TestSecurityReproduction_UnauthorizedReads|TestSecurityAuthorizedReads' -count=1` e `go test ./... -count=1`: passaram; commit `6742c4e`. | Handlers diretos cobertos; middleware, roteamento e papeis reais do host nao verificados. |
+| EM-02 | Corrigido no modulo | `go test ./... -run 'TestSecurityReproduction_UntrustedSMTPAccepted|TestSecurityTrustedSMTP' -count=1` e `go test ./... -count=1`: passaram; hash registrado no encerramento. | CA/hostname reais e worker externos nao verificados; fixture STARTTLS local rejeita CA desconhecida e nome divergente e entrega com CA confiavel. |
 | EM-03 | Confirmado, pendente | Reproducao verde; commit pendente | Logs historicos e de terceiros nao verificados. |
 | EM-04 | Confirmado, pendente | Reproducao verde; commit pendente | Recovery do host nao verificado. |
 
