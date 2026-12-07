@@ -40,6 +40,9 @@ type EmailTemplateController struct {
 func (ctl *EmailTemplateController) Query(c echo.Context) error {
 	var err error
 	ctx := c.(*bolo.RequestContext)
+	if !ctx.Can("find_email-template") {
+		return echo.NewHTTPError(http.StatusForbidden, "Forbidden")
+	}
 
 	var count int64
 
@@ -129,6 +132,9 @@ func (ctl *EmailTemplateController) Create(c echo.Context) error {
 func (ctl *EmailTemplateController) Count(c echo.Context) error {
 	var err error
 	RequestContext := c.(*bolo.RequestContext)
+	if !RequestContext.Can("find_email-template") {
+		return echo.NewHTTPError(http.StatusForbidden, "Forbidden")
+	}
 
 	var count int64
 	err = EmailTemplateCountReq(&EmailTemplateQueryOpts{
@@ -154,7 +160,10 @@ func (ctl *EmailTemplateController) Count(c echo.Context) error {
 
 func (ctl *EmailTemplateController) FindOne(c echo.Context) error {
 	id := c.Param("id")
-	// ctx := c.(*bolo.RequestContext)
+	ctx := c.(*bolo.RequestContext)
+	if !ctx.Can("find_email-template") {
+		return echo.NewHTTPError(http.StatusForbidden, "Forbidden")
+	}
 
 	logrus.WithFields(logrus.Fields{
 		"id": id,

@@ -156,17 +156,20 @@ The plugin automatically registers the following REST API endpoints:
 
 - `GET /api/email` - List all emails (with pagination and search)
 - `GET /api/email/:id` - Get a specific email
+- `GET /api/email/count` - Count emails
 - `POST /api/email` - Create a new email record
 - `PUT /api/email/:id` - Update an email
+- `PATCH /api/email/:id` and `POST /api/email/:id` - Alternative update methods registered by Go Bolo
 - `DELETE /api/email/:id` - Delete an email
-- `GET /api/email/count` - Count emails
 
 ### Email Template Management
 
 - `GET /api/email-template` - List all email templates
+- `GET /api/email-template/count` - Count email templates
 - `GET /api/email-template/:id` - Get a specific template
 - `POST /api/email-template` - Create a new template
 - `PUT /api/email-template/:id` - Update a template
+- `PATCH /api/email-template/:id` and `POST /api/email-template/:id` - Alternative update methods registered by Go Bolo
 - `DELETE /api/email-template/:id` - Delete a template
 - `GET /api/email-template-types` - Get all registered email types
 
@@ -204,11 +207,14 @@ The plugin uses the following permissions (integrate with your ACL system):
 
 - `create_email` - Create email records
 - `find_email` - View emails
+- `find_email-template` - View email templates, including list, count, and detail GET endpoints
 - `update_email` - Update email records
 - `delete_email` - Delete emails
 - `create_email-template` - Create templates
 - `update_email-template` - Update templates
 - `delete_email-template` - Delete templates
+
+Read endpoints return HTTP 403 when the caller lacks the corresponding `find_*` permission. The host ACL must grant `find_email` and/or `find_email-template` to authorized roles; do not use broad grants solely to make these endpoints accessible.
 
 ## Development
 

@@ -25,8 +25,7 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-// These tests intentionally PASS while each vulnerability exists. The remediation
-// converts their assertions to require the protected behavior.
+// Each reproduction is converted to a protection regression in its remediation stage.
 func securityContext(method, path, body string) *bolo.RequestContext {
 	app := bolo.GetApp()
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -51,37 +50,60 @@ func TestSecurityReproduction_UnauthorizedReads(t *testing.T) {
 	}
 	t.Cleanup(func() { app.GetDB().Delete(email) })
 
+	templateID := strconv.FormatUint(template.ID, 10)
+	emailID := strconv.FormatUint(email.ID, 10)
+	emailController := NewEmailController(app)
+	templateController := NewEmailTemplateController(app)
 	tests := []struct {
-		name string
-		path string
-		run  func(echo.Context) error
+		name, path, permission, id string
+		run                        func(echo.Context) error
 	}{
-		{"email list", "/api/email", NewEmailController(app).Query},
-		{"template list", "/api/email-template", NewEmailTemplateController(app).Query},
-		{"template count", "/api/email-template/count", NewEmailTemplateController(app).Count},
-		{"template detail", "/api/email-template/" + strconv.FormatUint(template.ID, 10), NewEmailTemplateController(app).FindOne},
+		{"email list", "/api/email", "find_email", "", emailController.Query},
+		{"email count", "/api/email/count", "find_email", "", emailController.Count},
+		{"email detail", "/api/email/" + emailID, "find_email", emailID, emailController.FindOne},
+		{"template list", "/api/email-template", "find_email-template", "", templateController.Query},
+		{"template count", "/api/email-template/count", "find_email-template", "", templateController.Count},
+		{"template detail", "/api/email-template/" + templateID, "find_email-template", templateID, templateController.FindOne},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := securityContext(http.MethodGet, tt.path, "")
 			ctx.SetParamNames("id")
-			ctx.SetParamValues(strconv.FormatUint(template.ID, 10))
+			ctx.SetParamValues(tt.id)
 			if ctx.Can("find_email") || ctx.Can("find_email-template") {
 				t.Fatal("test context unexpectedly has a read permission")
 			}
-			if err := tt.run(ctx); err != nil || ctx.Response().Status != http.StatusOK {
-				t.Fatalf("unauthorized read did not succeed: status=%d errorPresent=%t", ctx.Response().Status, err != nil)
+			err := tt.run(ctx)
+			httpErr, ok := err.(*echo.HTTPError)
+			if !ok || httpErr.Code != http.StatusForbidden {
+				t.Fatalf("unauthorized read status: got error=%v, want HTTP 403", err)
 			}
 			body := ctx.Response().Writer.(*httptest.ResponseRecorder).Body
-			if tt.name == "template count" {
+			if body.Len() != 0 || strings.Contains(body.String(), "synthetic-subject") || strings.Contains(body.String(), `"count"`) {
+				t.Fatalf("unauthorized read disclosed data: body=%q", body.String())
+			}
+
+			authorized := securityContext(http.MethodGet, tt.path, "")
+			authorized.IsAuthenticated = true
+			authorized.Roles = []string{"administrator"}
+			authorized.SetParamNames("id")
+			authorized.SetParamValues(tt.id)
+			if !authorized.Can(tt.permission) {
+				t.Fatalf("administrator test role lacks %s", tt.permission)
+			}
+			if err := tt.run(authorized); err != nil || authorized.Response().Status != http.StatusOK {
+				t.Fatalf("authorized read failed: status=%d error=%v", authorized.Response().Status, err)
+			}
+			authorizedBody := authorized.Response().Writer.(*httptest.ResponseRecorder).Body
+			if strings.Contains(tt.name, "count") {
 				var count struct {
 					Count int64 `json:"count"`
 				}
-				if err := json.Unmarshal(body.Bytes(), &count); err != nil || count.Count == 0 {
-					t.Fatal("response did not disclose template count")
+				if err := json.Unmarshal(authorizedBody.Bytes(), &count); err != nil || count.Count < 1 {
+					t.Fatal("authorized count did not include the synthetic record")
 				}
-			} else if !strings.Contains(body.String(), "synthetic-subject") {
-				t.Fatal("response did not contain the synthetic record")
+			} else if !strings.Contains(authorizedBody.String(), "synthetic-subject") {
+				t.Fatal("authorized response did not contain the synthetic record")
 			}
 		})
 	}

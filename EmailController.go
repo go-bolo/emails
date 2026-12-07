@@ -59,6 +59,9 @@ func (ctl *EmailController) GetEmailTemplateTypes(c echo.Context) error {
 func (ctl *EmailController) Query(c echo.Context) error {
 	var err error
 	RequestContext := c.(*bolo.RequestContext)
+	if !RequestContext.Can("find_email") {
+		return echo.NewHTTPError(http.StatusForbidden, "Forbidden")
+	}
 
 	var count int64
 	records := make([]*EmailModel, 0)
