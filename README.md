@@ -47,6 +47,12 @@ ENABLE_EMAIL_DELIVERY=true
 GO_ENV=production
 ```
 
+SMTP connections verify the server certificate chain and require the certificate hostname to match `SMTP_HOST` in every environment, including development. The SMTP server must present a certificate issued by a CA trusted by the host's system trust store (including any required intermediate certificates) and valid for the configured hostname. If a private CA is used, install it in the host's system trust store; do not disable certificate or hostname verification.
+
+## Logging and privacy
+
+Email delivery logs report operational events such as missing configuration, disabled delivery, retry attempts, retry exhaustion, and send failures. They do not include recipients, subjects, message text or HTML, template identifiers or content, or SMTP error details. Send errors are still returned to callers. The queued message payload and delivery behavior are unchanged. This applies to logs emitted by this module; historical logs and logs produced by the host, broker, workers, SMTP infrastructure, or external collectors are outside this guarantee and should be reviewed under the host's retention and access policies.
+
 ## Usage
 
 ### Initialize the Plugin
@@ -156,17 +162,20 @@ The plugin automatically registers the following REST API endpoints:
 
 - `GET /api/email` - List all emails (with pagination and search)
 - `GET /api/email/:id` - Get a specific email
-- `POST /api/email` - Create a new email record
-- `PUT /api/email/:id` - Update an email
-- `DELETE /api/email/:id` - Delete an email
 - `GET /api/email/count` - Count emails
+- `POST /api/email` - Create a new email record; JSON must include a non-null `email` object (HTTP 400 otherwise)
+- `PUT /api/email/:id` - Update an email
+- `PATCH /api/email/:id` and `POST /api/email/:id` - Alternative update methods registered by Go Bolo
+- `DELETE /api/email/:id` - Delete an email
 
 ### Email Template Management
 
 - `GET /api/email-template` - List all email templates
+- `GET /api/email-template/count` - Count email templates
 - `GET /api/email-template/:id` - Get a specific template
-- `POST /api/email-template` - Create a new template
+- `POST /api/email-template` - Create a new template; JSON must include a non-null `email-template` object (HTTP 400 otherwise)
 - `PUT /api/email-template/:id` - Update a template
+- `PATCH /api/email-template/:id` and `POST /api/email-template/:id` - Alternative update methods registered by Go Bolo
 - `DELETE /api/email-template/:id` - Delete a template
 - `GET /api/email-template-types` - Get all registered email types
 
@@ -204,11 +213,14 @@ The plugin uses the following permissions (integrate with your ACL system):
 
 - `create_email` - Create email records
 - `find_email` - View emails
+- `find_email-template` - View email templates, including list, count, and detail GET endpoints
 - `update_email` - Update email records
 - `delete_email` - Delete emails
 - `create_email-template` - Create templates
 - `update_email-template` - Update templates
 - `delete_email-template` - Delete templates
+
+Read endpoints return HTTP 403 when the caller lacks the corresponding `find_*` permission. The host ACL must grant `find_email` and/or `find_email-template` to authorized roles; do not use broad grants solely to make these endpoints accessible.
 
 ## Development
 
