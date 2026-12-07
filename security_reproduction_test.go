@@ -109,6 +109,15 @@ func TestSecurityReproduction_UnauthorizedReads(t *testing.T) {
 			}
 		})
 	}
+	for _, tt := range tests {
+		t.Run("route "+tt.name, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			app.GetRouter().ServeHTTP(response, httptest.NewRequest(http.MethodGet, tt.path, nil))
+			if response.Code != http.StatusForbidden || strings.Contains(response.Body.String(), "synthetic-subject") || strings.Contains(response.Body.String(), `"count"`) {
+				t.Fatal("unauthorized GET route did not deny access without disclosing a record or count")
+			}
+		})
+	}
 }
 
 func TestSecurityReproduction_MissingRecordPanics(t *testing.T) {
